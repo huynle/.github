@@ -44,6 +44,13 @@ on:
         required: false
         default: true
         type: boolean
+      tag-scheme:
+        description: >-
+          default (git-<UTC timestamp>-<12-char sha> and sha-<full sha>) or sha-only (only sha-<full sha>; the git-tag
+          output is then an empty string)
+        required: false
+        default: default
+        type: string
       require-branch-head:
         description: Branch pushes/workflow_dispatch only; skip publishing unless the caller's branch HEAD still equals the commit being built (tags/PRs fail closed)
         required: false
@@ -96,6 +103,7 @@ jobs:
           INPUT_PLATFORMS: ${{ inputs.platforms }}
           INPUT_BUILD_ARGS_JSON: ${{ inputs.build-args-json }}
           INPUT_RUNNER: ${{ inputs.runner }}
+          INPUT_TAG_SCHEME: ${{ inputs.tag-scheme }}
           VARS_CI_RUNNER: ${{ vars.CI_RUNNER }}
           INPUT_SHA: ${{ github.sha }}
         run: |
@@ -157,6 +165,10 @@ jobs:
           if runner not in allowed_runners:
               fail("runner must be ci-runner, self-hosted, github-ci, or ubuntu-latest")
 
+          tag_scheme = os.environ["INPUT_TAG_SCHEME"]
+          if tag_scheme not in ("default", "sha-only"):
+              fail("tag-scheme must be default or sha-only")
+
           sha = os.environ["INPUT_SHA"]
           if not sha_re.fullmatch(sha):
               fail("sha must be a lowercase 40-character Git commit SHA")
@@ -188,6 +200,7 @@ jobs:
           emit("platforms", platforms)
           emit("runner", allowed_runners[runner])
           emit("short_sha", sha[:12])
+          emit("tag_scheme", tag_scheme)
           emit("build_args", "\n".join(normalized_args) if normalized_args else " ")
           PY
 
@@ -220,11 +233,20 @@ jobs:
         env:
           SHORT_SHA: ${{ steps.validate.outputs.short_sha }}
           FULL_SHA: ${{ github.sha }}
+          TAG_SCHEME: ${{ steps.validate.outputs.tag_scheme }}
         run: |
           set -euo pipefail
-          timestamp="$(date -u +'%Y%m%d%H%M%S')"
-          echo "git_tag=git-${timestamp}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "sha_tag=sha-${FULL_SHA}" >> "$GITHUB_OUTPUT"
+          sha_tag="sha-${FULL_SHA}"
+          if [ "${TAG_SCHEME:-default}" = "sha-only" ]; then
+            # Only the source identity: no sortable promotion tag.
+            echo "git_tag=" >> "$GITHUB_OUTPUT"
+            echo "version=${sha_tag}" >> "$GITHUB_OUTPUT"
+          else
+            timestamp="$(date -u +'%Y%m%d%H%M%S')"
+            echo "git_tag=git-${timestamp}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+            echo "version=git-${timestamp}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "sha_tag=${sha_tag}" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         if: ${{ (!inputs.require-branch-head || steps.guard.outputs.published == 'true') && (contains(steps.validate.outputs.platforms, ',') || steps.validate.outputs.platforms == 'linux/arm64') }}
@@ -249,12 +271,12 @@ jobs:
         with:
           images: ${{ steps.validate.outputs.image }}
           tags: |
-            type=raw,value=${{ steps.release.outputs.git_tag }}
+            type=raw,value=${{ steps.release.outputs.git_tag }},enable=${{ steps.release.outputs.git_tag != '' }}
             type=raw,value=${{ steps.release.outputs.sha_tag }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ steps.release.outputs.git_tag }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
 
       - name: Build and push immutable image
         if: ${{ !inputs.require-branch-head || steps.guard.outputs.published == 'true' }}
@@ -277,7 +299,7 @@ jobs:
         env:
           IMAGE: ${{ steps.validate.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
-          GIT_TAG: ${{ steps.release.outputs.git_tag }}
+          GIT_TAG: ${{ steps.release.outputs.git_tag || 'none (tag-scheme sha-only)' }}
           SHA_TAG: ${{ steps.release.outputs.sha_tag }}
           PROVENANCE: ${{ inputs.provenance }}
           SBOM: ${{ inputs.sbom }}
