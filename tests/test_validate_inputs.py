@@ -28,6 +28,7 @@ def run_validator(**overrides):
         "INPUT_BUILD_ARGS_JSON": '{"APP_ENV":"production","REVISION":"abc-123"}',
         "INPUT_RUNNER": "self-hosted",
         "INPUT_SHA": "0123456789abcdef0123456789abcdef01234567",
+        "INPUT_TAG_SCHEME": "default",
     }
     variables = {"VARS_CI_RUNNER": overrides.pop("vars_ci_runner", "")}
     payload.update({f"INPUT_{key.upper()}": value for key, value in overrides.items()})
@@ -51,6 +52,20 @@ class ValidateInputsTests(unittest.TestCase):
         self.assertIn("short_sha=0123456789ab", output)
         self.assertIn("build_args<<", output)
         self.assertIn("APP_ENV=production", output)
+
+    def test_tag_scheme_accepts_default_and_sha_only(self):
+        for scheme in ("default", "sha-only"):
+            with self.subTest(scheme=scheme):
+                result, output = run_validator(tag_scheme=scheme)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"tag_scheme={scheme}\n", output)
+
+    def test_tag_scheme_rejects_unknown_values(self):
+        for scheme in ("", "latest", "sha_only", "SHA-ONLY", "default,sha-only"):
+            with self.subTest(scheme=scheme):
+                result, _ = run_validator(tag_scheme=scheme)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("tag-scheme must be default or sha-only", result.stderr)
 
     def test_rejects_unsafe_paths(self):
         for field, value in (("context", "/tmp/build"), ("context", "../app"), ("dockerfile", "app/../../Dockerfile")):

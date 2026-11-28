@@ -51,6 +51,7 @@ The validator is inline in the reusable workflow. This is intentional: in an ext
 | `runner` | string | `self-hosted` | `ci-runner` (caller's `vars.CI_RUNNER`, else `ubuntu-latest`; an empty string means the same), `self-hosted` (`[self-hosted, amos]`), `github-ci` (`[self-hosted, github-ci]`), or `ubuntu-latest` |
 | `provenance` | boolean | `true` | BuildKit provenance attestation |
 | `sbom` | boolean | `true` | BuildKit SBOM attestation |
+| `tag-scheme` | string | `default` | `default` (both identities below) or `sha-only` (only `sha-<full sha>`; the `git-tag` output is then an empty string and the OCI version label is the `sha-` tag). Any other value is refused |
 
 ### Runner selection (CI_RUNNER)
 
@@ -90,10 +91,13 @@ the workspace and its publish job holds the tenant signing key, so it is not hos
 Jobs on the shared runner must be host-safe: Docker-assigned host ports, container names that include
 `github.run_id`, `trap` cleanup, no kind or other clusters, and writes only inside the workspace.
 
-Outputs are `digest`, `git-tag`, and `sha-tag`. Every successful build publishes exactly two immutable identities:
+Outputs are `digest`, `git-tag`, and `sha-tag`. With the default `tag-scheme`, every successful build publishes exactly two immutable identities:
 
 - `git-<UTC YYYYMMDDHHMMSS>-<12-char-sha>` — sortable Flux promotion tag.
 - `sha-<full-40-char-sha>` — exact source identity.
+
+With `tag-scheme: sha-only` it publishes only `sha-<full-40-char-sha>` and its digest, and `git-tag` is empty: for
+branches whose images must never match a promotion policy (for example an integration branch built for staging).
 
 Images include OCI source, revision, and version labels. The workflow does not publish or deploy `latest`.
 
