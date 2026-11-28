@@ -132,6 +132,51 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertRegex(values["git_tag"], r"^git-[0-9]{14}-[0-9a-f]{12}$")
         self.assertEqual(values["sha_tag"], "sha-0123456789abcdef0123456789abcdef01234567")
 
+    def release_identity(self, scheme):
+        script = step_script("Create immutable release identity")
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            result = subprocess.run(
+                ["bash", "-c", script],
+                capture_output=True,
+                text=True,
+                env={
+                    "GITHUB_OUTPUT": str(output),
+                    "PATH": "/usr/bin:/bin",
+                    "SHORT_SHA": "0123456789ab",
+                    "FULL_SHA": "0123456789abcdef0123456789abcdef01234567",
+                    "TAG_SCHEME": scheme,
+                },
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    def test_tag_scheme_default_publishes_both_tags_and_sha_only_only_the_sha(self):
+        default = self.release_identity("default")
+        self.assertRegex(default["git_tag"], r"^git-[0-9]{14}-[0-9a-f]{12}$")
+        self.assertEqual(default["sha_tag"], "sha-0123456789abcdef0123456789abcdef01234567")
+        self.assertEqual(default["version"], default["git_tag"])
+        sha_only = self.release_identity("sha-only")
+        self.assertEqual(sha_only["git_tag"], "")
+        self.assertEqual(sha_only["sha_tag"], "sha-0123456789abcdef0123456789abcdef01234567")
+        self.assertEqual(sha_only["version"], sha_only["sha_tag"])
+        # The git tag is published only when the identity step emitted one.
+        self.assertIn(
+            "type=raw,value=${{ steps.release.outputs.git_tag }},enable=${{ steps.release.outputs.git_tag != '' }}",
+            WORKFLOW,
+        )
+        self.assertIn("type=raw,value=${{ steps.release.outputs.sha_tag }}\n", WORKFLOW)
+        self.assertIn("org.opencontainers.image.version=${{ steps.release.outputs.version }}", WORKFLOW)
+        self.assertIn("TAG_SCHEME: ${{ steps.validate.outputs.tag_scheme }}", WORKFLOW)
+
+    def test_tag_scheme_input_is_optional_and_defaults_to_today(self):
+        block = re.search(r"      tag-scheme:\n((?:        .*\n)+)", WORKFLOW)
+        self.assertIsNotNone(block, "tag-scheme input not declared")
+        self.assertIn("required: false", block.group(1))
+        self.assertIn("default: default", block.group(1))
+        self.assertIn("type: string", block.group(1))
+        self.assertIn("INPUT_TAG_SCHEME: ${{ inputs.tag-scheme }}", WORKFLOW)
+
     def test_job_and_workflow_outputs_use_consistent_expression_keys(self):
         self.assertIn("git-tag: ${{ steps.release.outputs.git_tag }}", WORKFLOW)
         self.assertIn("sha-tag: ${{ steps.release.outputs.sha_tag }}", WORKFLOW)
